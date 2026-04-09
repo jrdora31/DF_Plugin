@@ -1,0 +1,12 @@
+## Interface: 120000, 120001
+## Title: DandersFrames Companion: Pinned Extensions
+## Notes: Adds pinned layout source and pinned auto-populate extensions to DandersFrames.
+## Author: Codex + Lebondora
+## Version: 0.1.0
+## RequiredDeps: DandersFrames
+## IconTexture: Interface\AddOns\DandersFrames\Media\DF_Icon
+## SavedVariables: DFPinnedExtDB
+
+Core.lua
+Runtime.lua
+Options.lua
