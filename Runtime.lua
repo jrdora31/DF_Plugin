@@ -1,5 +1,6 @@
 ---@diagnostic disable: undefined-global
 local _, Ext = ...
+local unpack = unpack or table.unpack
 
 local ROLE_SORT_ORDERS = {
     NONE = nil,
@@ -129,6 +130,480 @@ local function SortPlayersByConfiguredRole(set, extSet)
     return before ~= table.concat(set.players, "\031")
 end
 
+local function GetHeaderUnitName(unit)
+    if not unit or not UnitExists(unit) then return nil end
+    if UnitIsUnit(unit, "player") then
+        return UnitName(unit)
+    end
+    return GetUnitName(unit, true) or UnitName(unit)
+end
+
+local function ShallowCopyTable(source)
+    local copy = {}
+    if type(source) ~= "table" then
+        return copy
+    end
+
+    for key, value in pairs(source) do
+        copy[key] = value
+    end
+
+    return copy
+end
+
+function Ext:IsArenaContent()
+    local DF = self:GetDF()
+    return DF and DF.GetContentType and DF:GetContentType() == "arena"
+end
+
+function Ext:BuildRosterUnitMap(mode)
+    local unitMap = {}
+    mode = mode or self:GetActualMode()
+
+    local function AddUnit(unit)
+        if not unit or not UnitExists(unit) then return end
+
+        local fullName = GetUnitName(unit, true)
+        if not fullName then return end
+
+        local shortName = fullName:match("([^%-]+)") or fullName
+        unitMap[fullName] = unit
+        if unitMap[shortName] == nil then
+            unitMap[shortName] = unit
+        end
+    end
+
+    if mode == "raid" and IsInRaid() then
+        for i = 1, GetNumGroupMembers() do
+            AddUnit("raid" .. i)
+        end
+    else
+        AddUnit("player")
+        for i = 1, 4 do
+            AddUnit("party" .. i)
+        end
+    end
+
+    return unitMap
+end
+
+function Ext:GetMainFrameExcludedUnits(mode)
+    local units = {}
+    local DF = self:GetDF()
+
+    if self:IsArenaContent() then
+        return units
+    end
+
+    mode = mode or self:GetActualMode()
+    local rosterUnitMap
+
+    for setIndex = 1, self.SET_COUNT do
+        local extSet = self:GetSetDB(mode, setIndex)
+        local sourceSet = self:GetSourcePinnedSet(mode, setIndex)
+
+        if extSet.hideFromMain and sourceSet and sourceSet.enabled then
+            local addedFromHeader = false
+            local header = DF and DF.PinnedFrames and DF.PinnedFrames.headers and DF.PinnedFrames.headers[setIndex]
+
+            if header and header:IsShown() then
+                for i = 1, 40 do
+                    local child = header:GetAttribute("child" .. i)
+                    if child and child.unit and child:IsShown() then
+                        units[child.unit] = true
+                        addedFromHeader = true
+                    end
+                end
+            end
+
+            if not addedFromHeader and sourceSet.players then
+                rosterUnitMap = rosterUnitMap or self:BuildRosterUnitMap(mode)
+                for _, playerName in ipairs(sourceSet.players) do
+                    local shortName = playerName and (playerName:match("([^%-]+)") or playerName)
+                    local unit = rosterUnitMap[playerName] or (shortName and rosterUnitMap[shortName])
+                    if unit then
+                        units[unit] = true
+                    end
+                end
+            end
+        end
+    end
+
+    return units
+end
+
+function Ext:HasMainFrameExclusions(mode)
+    mode = mode or self:GetActualMode()
+    if mode ~= self:GetActualMode() then
+        return false
+    end
+
+    return next(self:GetMainFrameExcludedUnits(mode)) ~= nil
+end
+
+function Ext:GetMembersMode(members)
+    for _, member in ipairs(members or {}) do
+        local unit = member and member.unit
+        if type(unit) == "string" and unit:match("^raid%d+$") then
+            return "raid"
+        end
+    end
+
+    return "party"
+end
+
+function Ext:FilterMembersForMainExclusion(members, mode)
+    local excludedUnits = self:GetMainFrameExcludedUnits(mode)
+    if not next(excludedUnits) then
+        return members, false
+    end
+
+    local filteredMembers = {}
+    local changed = false
+
+    for _, member in ipairs(members or {}) do
+        if member and member.unit and excludedUnits[member.unit] then
+            changed = true
+        else
+            table.insert(filteredMembers, member)
+        end
+    end
+
+    return filteredMembers, changed
+end
+
+function Ext:MembersToNameList(members)
+    local names = {}
+
+    for _, member in ipairs(members or {}) do
+        if member and member.name then
+            table.insert(names, member.name)
+        end
+    end
+
+    return table.concat(names, ",")
+end
+
+function Ext:GetExcludedNameMap(mode)
+    local excludedNames = {}
+    local excludedUnits = self:GetMainFrameExcludedUnits(mode)
+
+    for unit in pairs(excludedUnits) do
+        local name = GetHeaderUnitName(unit)
+        if name then
+            excludedNames[name] = true
+        end
+    end
+
+    return excludedNames
+end
+
+function Ext:FilterNameListString(nameList, mode)
+    if type(nameList) ~= "string" or nameList == "" then
+        return nameList or ""
+    end
+
+    local excludedNames = self:GetExcludedNameMap(mode)
+    if not next(excludedNames) then
+        return nameList
+    end
+
+    local filtered = {}
+    for name in string.gmatch(nameList, "[^,]+") do
+        if not excludedNames[name] then
+            table.insert(filtered, name)
+        end
+    end
+
+    return table.concat(filtered, ",")
+end
+
+function Ext:BuildPartyIndexNameList()
+    local members = {}
+    local playerName = UnitName("player")
+
+    if playerName then
+        table.insert(members, {
+            unit = "player",
+            name = playerName,
+            isPlayer = true,
+        })
+    end
+
+    for i = 1, 4 do
+        local unit = "party" .. i
+        if UnitExists(unit) then
+            local name, realm = UnitName(unit)
+            if name then
+                local fullName = name
+                if realm and realm ~= "" then
+                    fullName = name .. "-" .. realm
+                end
+                table.insert(members, {
+                    unit = unit,
+                    name = fullName,
+                    isPlayer = false,
+                })
+            end
+        end
+    end
+
+    local filteredMembers = self:FilterMembersForMainExclusion(members, "party")
+    return self:MembersToNameList(filteredMembers)
+end
+
+function Ext:BuildRaidGroupIndexNameList(groupIndex)
+    local members = {}
+
+    for i = 1, GetNumGroupMembers() do
+        local name, _, subgroup = GetRaidRosterInfo(i)
+        if subgroup == groupIndex and name then
+            local unit = "raid" .. i
+            local isPlayer = UnitExists(unit) and UnitIsUnit(unit, "player")
+            table.insert(members, {
+                unit = isPlayer and "player" or unit,
+                name = isPlayer and (UnitName("player") or name) or name,
+                isPlayer = isPlayer,
+            })
+        end
+    end
+
+    local filteredMembers = self:FilterMembersForMainExclusion(members, "raid")
+    return self:MembersToNameList(filteredMembers)
+end
+
+function Ext:BuildFlatRaidIndexNameList()
+    local raidDB = self:GetDF() and self:GetDF().GetRaidDB and self:GetDF():GetRaidDB()
+    local members = {}
+
+    for i = 1, GetNumGroupMembers() do
+        local name, _, subgroup = GetRaidRosterInfo(i)
+        if name then
+            local showGroup = raidDB and raidDB.raidGroupVisible and raidDB.raidGroupVisible[subgroup]
+            if showGroup == nil then
+                showGroup = true
+            end
+
+            if showGroup then
+                local unit = "raid" .. i
+                local isPlayer = UnitExists(unit) and UnitIsUnit(unit, "player")
+                table.insert(members, {
+                    unit = isPlayer and "player" or unit,
+                    name = isPlayer and (UnitName("player") or name) or name,
+                    isPlayer = isPlayer,
+                })
+            end
+        end
+    end
+
+    local filteredMembers = self:FilterMembersForMainExclusion(members, "raid")
+    return self:MembersToNameList(filteredMembers)
+end
+
+function Ext:RunWithMainExclusionContext(mode, db, indexOrder, callback, ...)
+    local previousContext = self.mainExclusionBuildContext
+    self.mainExclusionBuildContext = {
+        mode = mode,
+        indexOrder = indexOrder,
+        originalSortEnabled = db and db.sortEnabled or nil,
+        originalSortAlphabetical = db and db.sortAlphabetical or nil,
+        originalSortByClass = db and db.sortByClass or nil,
+        originalSeparateMeleeRanged = db and db.sortSeparateMeleeRanged or nil,
+        originalSortRoleOrder = db and db.sortRoleOrder or nil,
+        originalSortClassOrder = db and db.sortClassOrder or nil,
+    }
+
+    local originalSortEnabled = db and db.sortEnabled or nil
+    local originalSortAlphabetical = db and db.sortAlphabetical or nil
+
+    if db then
+        db.sortEnabled = true
+        if not db.sortAlphabetical then
+            db.sortAlphabetical = "AZ"
+        end
+    end
+
+    local results = { pcall(callback, ...) }
+
+    if db then
+        db.sortEnabled = originalSortEnabled
+        db.sortAlphabetical = originalSortAlphabetical
+    end
+
+    self.mainExclusionBuildContext = previousContext
+
+    local ok = table.remove(results, 1)
+    if not ok then
+        error(results[1], 0)
+    end
+
+    return unpack(results)
+end
+
+function Ext:BuildFilteredNameListFromHeader(header, maxChildren, excludedUnits)
+    local names = {}
+    local visibleCount = 0
+
+    for i = 1, maxChildren do
+        local child = header:GetAttribute("child" .. i)
+        if child and child.unit and child:IsShown() then
+            visibleCount = visibleCount + 1
+            if not excludedUnits[child.unit] then
+                local name = GetHeaderUnitName(child.unit)
+                if name then
+                    table.insert(names, name)
+                end
+            end
+        end
+    end
+
+    return table.concat(names, ","), #names, visibleCount
+end
+
+function Ext:ApplyPartyMainFrameExclusion()
+    local DF = self:GetDF()
+    if not DF or InCombatLockdown() or self:IsArenaContent() then return end
+
+    local header = DF.partyHeader
+    if not header or not header:IsShown() then return end
+
+    local excludedUnits = self:GetMainFrameExcludedUnits("party")
+    if not next(excludedUnits) then return end
+
+    local nameList, filteredCount, visibleCount = self:BuildFilteredNameListFromHeader(header, 5, excludedUnits)
+    if visibleCount == 0 or filteredCount == visibleCount then return end
+
+    header:SetAttribute("groupBy", nil)
+    header:SetAttribute("groupingOrder", nil)
+    header:SetAttribute("groupFilter", nil)
+    header:SetAttribute("roleFilter", nil)
+    header:SetAttribute("strictFiltering", nil)
+    header:SetAttribute("nameList", nameList)
+    header:SetAttribute("sortMethod", "NAMELIST")
+    header:Hide()
+    header:Show()
+
+    if DF.SchedulePrivateAuraReanchor then
+        DF:SchedulePrivateAuraReanchor()
+    end
+end
+
+function Ext:ApplyRaidGroupMainFrameExclusion()
+    local DF = self:GetDF()
+    if not DF or InCombatLockdown() or self:IsArenaContent() then return end
+
+    local raidDB = DF.GetRaidDB and DF:GetRaidDB()
+    if not raidDB or not raidDB.raidUseGroups or not DF.raidSeparatedHeaders then return end
+
+    local excludedUnits = self:GetMainFrameExcludedUnits("raid")
+    if not next(excludedUnits) then return end
+
+    local changed = false
+
+    for groupIndex = 1, 8 do
+        local header = DF.raidSeparatedHeaders[groupIndex]
+        local showGroup = raidDB.raidGroupVisible and raidDB.raidGroupVisible[groupIndex]
+        if showGroup == nil then showGroup = true end
+
+        if header and showGroup and header:IsShown() then
+            local nameList, filteredCount, visibleCount = self:BuildFilteredNameListFromHeader(header, 5, excludedUnits)
+            if visibleCount > 0 and filteredCount < visibleCount then
+                header:SetAttribute("groupBy", nil)
+                header:SetAttribute("groupingOrder", nil)
+                header:SetAttribute("groupFilter", nil)
+                header:SetAttribute("roleFilter", nil)
+                header:SetAttribute("strictFiltering", nil)
+                header:SetAttribute("nameList", nameList)
+                header:SetAttribute("sortMethod", "NAMELIST")
+                header:Hide()
+                header:Show()
+
+                if DF.raidPositionHandler then
+                    DF.raidPositionHandler:SetAttribute("group" .. groupIndex .. "count", filteredCount)
+                end
+
+                changed = true
+            end
+        end
+    end
+
+    if changed then
+        if DF.TriggerRaidPosition then
+            DF:TriggerRaidPosition()
+            C_Timer.After(0, function()
+                if not InCombatLockdown() and DF.TriggerRaidPosition then
+                    DF:TriggerRaidPosition()
+                end
+            end)
+        end
+
+        if DF.SchedulePrivateAuraReanchor then
+            DF:SchedulePrivateAuraReanchor()
+        end
+    end
+end
+
+function Ext:ApplyFlatRaidMainFrameExclusion()
+    local DF = self:GetDF()
+    if not DF or InCombatLockdown() or self:IsArenaContent() then return end
+
+    local raidDB = DF.GetRaidDB and DF:GetRaidDB()
+    local flatRaid = DF.FlatRaidFrames
+    local header = flatRaid and flatRaid.header
+    if not raidDB or raidDB.raidUseGroups or not header or not header:IsShown() then return end
+
+    local excludedUnits = self:GetMainFrameExcludedUnits("raid")
+    if not next(excludedUnits) then return end
+
+    local nameList, filteredCount, visibleCount = self:BuildFilteredNameListFromHeader(header, 40, excludedUnits)
+    if visibleCount == 0 or filteredCount == visibleCount then return end
+
+    header:SetAttribute("nameList", nameList)
+    header:SetAttribute("sortMethod", "NAMELIST")
+    header:SetAttribute("groupBy", nil)
+    header:SetAttribute("groupingOrder", nil)
+    header:SetAttribute("groupFilter", nil)
+    header:Hide()
+    header:Show()
+
+    if flatRaid.ResizeInnerContainer then
+        flatRaid:ResizeInnerContainer()
+    end
+
+    if DF.SchedulePrivateAuraReanchor then
+        DF:SchedulePrivateAuraReanchor()
+    end
+end
+
+function Ext:RefreshMainFrameExclusions()
+    local DF = self:GetDF()
+    if not DF then return end
+
+    if InCombatLockdown() then
+        self.pendingMainFrameRefresh = true
+        return
+    end
+
+    if self:IsArenaContent() then
+        return
+    end
+
+    if self:GetActualMode() == "raid" then
+        local raidDB = DF.GetRaidDB and DF:GetRaidDB()
+        if raidDB and raidDB.raidUseGroups then
+            if DF.ApplyRaidGroupSorting then
+                DF:ApplyRaidGroupSorting()
+            end
+        elseif DF.FlatRaidFrames and DF.FlatRaidFrames.UpdateSorting then
+            DF.FlatRaidFrames:UpdateSorting()
+        elseif DF.ApplyRaidFlatSorting then
+            DF:ApplyRaidFlatSorting()
+        end
+    elseif DF.ApplyPartyGroupSorting then
+        DF:ApplyPartyGroupSorting()
+    end
+end
+
 function Ext:ApplyRuntimePatches()
     if self.runtimePatched then return end
 
@@ -144,10 +619,16 @@ function Ext:ApplyRuntimePatches()
     self.origUpdateAllRoleIcons = self.origUpdateAllRoleIcons or DF.UpdateAllRoleIcons
     self.origUpdateAllFramesStatusIcons = self.origUpdateAllFramesStatusIcons or DF.UpdateAllFramesStatusIcons
     self.origRefreshAllFonts = self.origRefreshAllFonts or DF.RefreshAllFonts
+    self.origGetFrameForUnit = self.origGetFrameForUnit or DF.GetFrameForUnit
+    self.origBuildSortedNameList = self.origBuildSortedNameList or DF.BuildSortedNameList
+    self.origApplyPartyGroupSorting = self.origApplyPartyGroupSorting or DF.ApplyPartyGroupSorting
+    self.origApplyRaidGroupSorting = self.origApplyRaidGroupSorting or DF.ApplyRaidGroupSorting
     self.origProcessRoleUpdate = self.origProcessRoleUpdate or DF.ProcessRoleUpdate
     self.origUpdateAll = self.origUpdateAll or DF.UpdateAll
     self.origFullProfileRefresh = self.origFullProfileRefresh or DF.FullProfileRefresh
     self.origPinnedApplyLayoutSettings = self.origPinnedApplyLayoutSettings or PinnedFrames.ApplyLayoutSettings
+    self.origFlatRaidUpdateSorting = self.origFlatRaidUpdateSorting or (DF.FlatRaidFrames and DF.FlatRaidFrames.UpdateSorting)
+    self.origFlatRaidBuildSortedNameList = self.origFlatRaidBuildSortedNameList or (DF.FlatRaidFrames and DF.FlatRaidFrames.BuildSortedNameList)
 
     function DF:IteratePinnedFrames(callback)
         if not callback or not DF.PinnedFrames or not DF.PinnedFrames.headers then return end
@@ -189,6 +670,97 @@ function Ext:ApplyRuntimePatches()
 
     function DF:GetFrameDB(frame)
         return DF:GetDB(Ext:GetFrameLayoutMode(frame))
+    end
+
+    function DF:BuildSortedNameList(members, db, selfPosition, includesPlayer)
+        local mode = (Ext.mainExclusionBuildContext and Ext.mainExclusionBuildContext.mode) or Ext:GetMembersMode(members)
+        if Ext:IsArenaContent() or not Ext:HasMainFrameExclusions(mode) then
+            return Ext.origBuildSortedNameList(self, members, db, selfPosition, includesPlayer)
+        end
+
+        local filteredMembers = Ext:FilterMembersForMainExclusion(members, mode)
+        local context = Ext.mainExclusionBuildContext
+        if context and context.indexOrder then
+            return Ext:MembersToNameList(filteredMembers)
+        end
+
+        local effectiveDB = db
+        if context and db then
+            effectiveDB = ShallowCopyTable(db)
+            effectiveDB.sortAlphabetical = context.originalSortAlphabetical
+            effectiveDB.sortByClass = context.originalSortByClass
+            effectiveDB.sortSeparateMeleeRanged = context.originalSeparateMeleeRanged
+            effectiveDB.sortRoleOrder = context.originalSortRoleOrder or db.sortRoleOrder
+            effectiveDB.sortClassOrder = context.originalSortClassOrder or db.sortClassOrder
+
+            if context.originalSortEnabled
+                and not context.originalSeparateMeleeRanged
+                and not context.originalSortByClass
+                and not context.originalSortAlphabetical
+                and selfPosition == "SORTED" then
+                effectiveDB.sortAlphabetical = "AZ"
+            end
+        end
+
+        return Ext.origBuildSortedNameList(self, filteredMembers, effectiveDB, selfPosition, includesPlayer)
+    end
+
+    function DF:GetFrameForUnit(unit, ...)
+        local frame = Ext.origGetFrameForUnit(self, unit, ...)
+        if frame or not unit or not self.IteratePinnedFrames then
+            return frame
+        end
+
+        self:IteratePinnedFrames(function(pinnedFrame)
+            if pinnedFrame and pinnedFrame.unit == unit then
+                frame = pinnedFrame
+                return true
+            end
+        end)
+
+        return frame
+    end
+
+    if DF.FlatRaidFrames and Ext.origFlatRaidBuildSortedNameList then
+        function DF.FlatRaidFrames:BuildSortedNameList(...)
+            if Ext:IsArenaContent() or not Ext:HasMainFrameExclusions("raid") then
+                return Ext.origFlatRaidBuildSortedNameList(self, ...)
+            end
+
+            local context = Ext.mainExclusionBuildContext
+            if context and context.indexOrder then
+                return Ext:BuildFlatRaidIndexNameList()
+            end
+
+            local raidDB = DF.GetRaidDB and DF:GetRaidDB()
+            local originalSortAlphabetical = raidDB and raidDB.sortAlphabetical or nil
+            local originalSortByClass = raidDB and raidDB.sortByClass or nil
+            local originalSeparateMeleeRanged = raidDB and raidDB.sortSeparateMeleeRanged or nil
+
+            if context and raidDB then
+                raidDB.sortAlphabetical = context.originalSortAlphabetical
+                raidDB.sortByClass = context.originalSortByClass
+                raidDB.sortSeparateMeleeRanged = context.originalSeparateMeleeRanged
+
+                if context.originalSortEnabled
+                    and not context.originalSeparateMeleeRanged
+                    and not context.originalSortByClass
+                    and not context.originalSortAlphabetical
+                    and (raidDB.sortSelfPosition or "SORTED") == "SORTED" then
+                    raidDB.sortAlphabetical = "AZ"
+                end
+            end
+
+            local nameList = Ext.origFlatRaidBuildSortedNameList(self, ...)
+
+            if context and raidDB then
+                raidDB.sortAlphabetical = originalSortAlphabetical
+                raidDB.sortByClass = originalSortByClass
+                raidDB.sortSeparateMeleeRanged = originalSeparateMeleeRanged
+            end
+
+            return Ext:FilterNameListString(nameList, "raid")
+        end
     end
 
     function DF:InitializeHeaderChild(frame)
@@ -244,6 +816,41 @@ function Ext:ApplyRuntimePatches()
 
         if self.IteratePinnedFrames then
             return self:IteratePinnedFrames(wrapped)
+        end
+    end
+
+    function DF:ApplyPartyGroupSorting(...)
+        if Ext:HasMainFrameExclusions("party") then
+            local db = self.GetDB and self:GetDB()
+            if db then
+                return Ext:RunWithMainExclusionContext("party", db, not db.sortEnabled, Ext.origApplyPartyGroupSorting, self, ...)
+            end
+        end
+
+        return Ext.origApplyPartyGroupSorting(self, ...)
+    end
+
+    function DF:ApplyRaidGroupSorting(...)
+        if Ext:HasMainFrameExclusions("raid") then
+            local raidDB = self.GetRaidDB and self:GetRaidDB()
+            if raidDB then
+                return Ext:RunWithMainExclusionContext("raid", raidDB, not raidDB.sortEnabled, Ext.origApplyRaidGroupSorting, self, ...)
+            end
+        end
+
+        return Ext.origApplyRaidGroupSorting(self, ...)
+    end
+
+    if DF.FlatRaidFrames and Ext.origFlatRaidUpdateSorting then
+        function DF.FlatRaidFrames:UpdateSorting(...)
+            if Ext:HasMainFrameExclusions("raid") then
+                local raidDB = DF.GetRaidDB and DF:GetRaidDB()
+                if raidDB then
+                    return Ext:RunWithMainExclusionContext("raid", raidDB, not raidDB.sortEnabled, Ext.origFlatRaidUpdateSorting, self, ...)
+                end
+            end
+
+            return Ext.origFlatRaidUpdateSorting(self, ...)
         end
     end
 

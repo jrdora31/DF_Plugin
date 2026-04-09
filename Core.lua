@@ -13,6 +13,7 @@ local DEFAULT_SET = {
     layoutSource = "current",
     autoAddSelf = false,
     autoSortOrder = "NONE",
+    hideFromMain = false,
 }
 
 local function CopyMissingDefaults(source, target)
@@ -175,6 +176,9 @@ function Ext:RefreshPinnedSet(mode, setIndex, reason)
             pinned:UpdateHeaderNameList(setIndex)
             pinned:RefreshChildFrames(setIndex)
         end
+        if self.RefreshMainFrameExclusions then
+            self:RefreshMainFrameExclusions()
+        end
         return
     end
 
@@ -182,6 +186,9 @@ function Ext:RefreshPinnedSet(mode, setIndex, reason)
         pinned:ApplyLayoutSettings(setIndex)
         pinned:ResizeContainer(setIndex)
         pinned:RefreshChildFrames(setIndex)
+        if self.RefreshMainFrameExclusions then
+            self:RefreshMainFrameExclusions()
+        end
         return
     end
 
@@ -190,6 +197,10 @@ function Ext:RefreshPinnedSet(mode, setIndex, reason)
         pinned:ApplyLayoutSettings(i)
         pinned:ResizeContainer(i)
         pinned:RefreshChildFrames(i)
+    end
+
+    if self.RefreshMainFrameExclusions then
+        self:RefreshMainFrameExclusions()
     end
 end
 
@@ -232,7 +243,16 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1)
     if event == "PLAYER_REGEN_ENABLED" and Ext.pendingRefresh then
         local pending = Ext.pendingRefresh
         Ext.pendingRefresh = nil
+        Ext.pendingMainFrameRefresh = nil
         Ext:RefreshPinnedSet(pending.mode, pending.setIndex, pending.reason)
+        return
+    end
+
+    if event == "PLAYER_REGEN_ENABLED" and Ext.pendingMainFrameRefresh then
+        Ext.pendingMainFrameRefresh = nil
+        if Ext.RefreshMainFrameExclusions then
+            Ext:RefreshMainFrameExclusions()
+        end
     end
 end)
 

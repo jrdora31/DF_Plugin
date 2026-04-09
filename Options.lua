@@ -352,6 +352,17 @@ function Ext:BuildPinnedExtSection(GUI, selfPage, Add, AddSpace)
         Ext:RefreshPinnedSet(GetMode(), GetActiveSetIndex(), "autopop")
     end), 55)
     Add(autoGroup, nil, 2)
+
+    local visibilityGroup = GUI:CreateSettingsGroup(selfPage.child, 560)
+    visibilityGroup:AddWidget(GUI:CreateHeader(selfPage.child, "Plugin Visibility"), 40)
+    visibilityGroup:AddWidget(GUI:CreateLabel(selfPage.child, "When enabled, players displayed in this pinned set are removed from the normal Party or Raid frame section. The pinned copies stay visible.", 530), 48)
+    visibilityGroup:AddWidget(CreatePluginCheckbox(selfPage.child, "Hide This Set From Main Frames", function()
+        return GetPluginSet().hideFromMain
+    end, function(currentValue)
+        GetPluginSet().hideFromMain = not currentValue
+        Ext:RefreshPinnedSet(GetMode(), GetActiveSetIndex(), "full")
+    end), 28)
+    Add(visibilityGroup, nil, "both")
 end
 
 function Ext:ApplyOptionsPatches()
